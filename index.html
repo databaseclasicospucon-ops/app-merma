@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#000000">
+    <title>Registro de Mermas - Clásicos Pucón</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap');
+        
+        body { 
+            font-family: 'Inter', sans-serif; 
+            background-color: #000000;
+            color: #FFFFFF;
+            margin: 0;
+            -webkit-tap-highlight-color: transparent;
+            -webkit-overflow-scrolling: touch;
+        }
+
+        .brand-font { font-weight: 900; font-style: italic; text-transform: uppercase; letter-spacing: -0.04em; }
+
+        .input-dark {
+            background: #18181B; border: 1px solid #27272A; border-radius: 0.75rem;
+            padding: 0.8rem; width: 100%; outline: none; color: white; font-weight: 600; font-size: 16px;
+            transition: all 0.2s;
+        }
+        .input-dark:focus { border-color: #DB2777; box-shadow: 0 0 0 2px rgba(219, 39, 119, 0.2); }
+
+        .cell-input {
+            background: #000000; border: 1px solid #3F3F46; border-radius: 0.4rem;
+            width: 100%; padding: 0.5rem 0.2rem; text-align: center; font-weight: 800;
+            color: #FFFFFF; font-size: 0.9rem; transition: all 0.2s;
+        }
+        .cell-input:focus { border-color: #DB2777; }
+        .cell-input.merma-text { color: #DB2777; } /* Rosa para la merma */
+
+        .product-input {
+            background: #18181B; border: 1px solid #3F3F46; border-radius: 0.4rem;
+            width: 100%; padding: 0.5rem; color: white; font-weight: 700; font-size: 0.85rem; text-transform: uppercase;
+        }
+        .product-input:focus { border-color: #DB2777; }
+
+        .grid-merma {
+            display: grid;
+            grid-template-columns: 3fr 1fr 1fr 1fr 30px;
+            gap: 0.4rem;
+            align-items: center;
+            margin-bottom: 0.5rem;
+        }
+
+        #pdf-capture-area {
+            width: 900px; position: absolute; left: 0; top: 0; transform: translateX(-1200px); background: white; color: black;
+        }
+        
+        .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+        .safe-top { padding-top: env(safe-area-inset-top); }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // Componente Icono
+        const Icon = ({ name, size = 20, className = "" }) => {
+            const [svg, setSvg] = useState("");
+            useEffect(() => {
+                if (window.lucide && window.lucide.icons[name]) {
+                    setSvg(window.lucide.icons[name].toSvg({ size, class: className }));
+                }
+            }, [name]);
+            return <span dangerouslySetInnerHTML={{ __html: svg }} />;
+        };
+
+        function App() {
+            // Estados Principales
+            const [formData, setFormData] = useState({
+                encargado: '', 
+                sucursal: 'VILLARRICA', 
+                fecha: new Date().toLocaleDateString('en-CA')
+            });
+
+            // Lista dinámica de mermas
+            const [mermas, setMermas] = useState([
+                { id: Date.now(), producto: '', inicial: '', merma: '', final: '' }
+            ]);
+
+            const [history, setHistory] = useState([]);
+            const [showHistory, setShowHistory] = useState(false);
+            const [isGenerating, setIsGenerating] = useState(false);
+            
+            const pdfRef = useRef(null);
+
+            // Cargar historial local al iniciar
+            useEffect(() => {
+                const savedHistory = localStorage.getItem('clasicos_mermas_history');
+                if (savedHistory) setHistory(JSON.parse(savedHistory));
+                
+                const savedData = localStorage.getItem('clasicos_merma_user');
+                if (savedData) {
+                    const parsed = JSON.parse(savedData);
+                    setFormData(prev => ({ ...prev, encargado: parsed.encargado, sucursal: parsed.sucursal }));
+                }
+            }, []);
+
+            // Manejadores
+            const handleInputChange = (e) => {
+                const { name, value } = e.target;
+                setFormData(prev => {
+                    const newForm = { ...prev, [name]: value };
+                    localStorage.setItem('clasicos_merma_user', JSON.stringify({ encargado: newForm.encargado, sucursal: newForm.sucursal }));
+                    return newForm;
+                });
+            };
+
+            const addRow = () => {
+                setMermas([...mermas, { id: Date.now(), producto: '', inicial: '', merma: '', final: '' }]);
+            };
+
+            const removeRow = (id) => {
+                if(mermas.length > 1) {
+                    setMermas(mermas.filter(row => row.id !== id));
+                }
+            };
+
+            const handleRowChange = (id, field, value) => {
+                setMermas(prev => prev.map(row => {
+                    if (row.id === id) {
+                        const newRow = { ...row, [field]: value };
+                        // Autocalcular FINAL si hay Inicial y Merma
+                        if ((field === 'inicial' || field === 'merma') && newRow.inicial !== '' && newRow.merma !== '') {
+                            const inicial = parseFloat(newRow.inicial.replace(',','.')) || 0;
+                            const merma = parseFloat(newRow.merma.replace(',','.')) || 0;
+                            newRow.final = String(Math.max(0, inicial - merma));
+                        }
+                        return newRow;
+                    }
+                    return row;
+                }));
+            };
+
+            const saveRecord = () => {
+                // Filtrar filas vacías
+                const validMermas = mermas.filter(m => m.producto.trim() !== '');
+                if (validMermas.length === 0) return alert("Debes ingresar al menos un producto.");
+                if (!formData.encargado) return alert("Ingresa el nombre del encargado.");
+
+                const newRecord = {
+                    id: Date.now(),
+                    date: formData.fecha,
+                    sucursal: formData.sucursal,
+                    encargado: formData.encargado,
+                    data: validMermas
+                };
+
+                const updatedHistory = [newRecord, ...history].slice(0, 30); // Guardar últimos 30 registros
+                setHistory(updatedHistory);
+                localStorage.setItem('clasicos_mermas_history', JSON.stringify(updatedHistory));
+                alert("Registro guardado en el historial de este teléfono.");
+            };
+
+            const loadRecord = (record) => {
+                setFormData({ encargado: record.encargado, sucursal: record.sucursal, fecha: record.date });
+                setMermas(record.data.map(m => ({ ...m, id: Date.now() + Math.random() })));
+                setShowHistory(false);
+            };
+
+            const deleteRecord = (id) => {
+                const updated = history.filter(h => h.id !== id);
+                setHistory(updated);
+                localStorage.setItem('clasicos_mermas_history', JSON.stringify(updated));
+            };
+
+            // PDF Generator
+            const generatePDF = async () => {
+                const validMermas = mermas.filter(m => m.producto.trim() !== '');
+                if (validMermas.length === 0) return alert("Agrega al menos un producto antes de generar el PDF.");
+                
+                setIsGenerating(true);
+                
+                // Autoguardado antes de exportar
+                if (formData.encargado) {
+                    const newRecord = {
+                        id: Date.now(), date: formData.fecha, sucursal: formData.sucursal,
+                        encargado: formData.encargado, data: validMermas
+                    };
+                    const updatedHistory = [newRecord, ...history].slice(0, 30);
+                    setHistory(updatedHistory);
+                    localStorage.setItem('clasicos_mermas_history', JSON.stringify(updatedHistory));
+                }
+
+                try {
+                    window.scrollTo(0, 0);
+                    await new Promise(r => setTimeout(r, 800));
+
+                    const reportNode = pdfRef.current;
+                    const canvas = await html2canvas(reportNode, {
+                        scale: 2,
+                        useCORS: true,
+                        backgroundColor: "#FFFFFF",
+                        width: reportNode.scrollWidth,
+                        height: reportNode.scrollHeight,
+                        windowWidth: reportNode.scrollWidth,
+                        windowHeight: reportNode.scrollHeight
+                    });
+                    const { jsPDF } = window.jspdf;
+                    
+                    const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+                    const pageWidth = pdf.internal.pageSize.getWidth();
+                    const pageHeight = pdf.internal.pageSize.getHeight();
+                    const margin = 8;
+                    const imgWidth = pageWidth - margin * 2;
+                    const pageContentHeight = pageHeight - margin * 2;
+                    const pageCanvasHeight = Math.floor((canvas.width * pageContentHeight) / imgWidth);
+                    const pageCanvas = document.createElement('canvas');
+                    const pageContext = pageCanvas.getContext('2d');
+                    pageCanvas.width = canvas.width;
+
+                    for (let sourceY = 0, pageIndex = 0; sourceY < canvas.height; sourceY += pageCanvasHeight, pageIndex++) {
+                        const sliceHeight = Math.min(pageCanvasHeight, canvas.height - sourceY);
+                        pageCanvas.height = sliceHeight;
+                        pageContext.fillStyle = '#FFFFFF';
+                        pageContext.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+                        pageContext.drawImage(canvas, 0, sourceY, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
+
+                        if (pageIndex > 0) pdf.addPage();
+
+                        const pageImgData = pageCanvas.toDataURL('image/jpeg', 0.95);
+                        const sliceHeightMm = (sliceHeight * imgWidth) / canvas.width;
+                        pdf.addImage(pageImgData, 'JPEG', margin, margin, imgWidth, sliceHeightMm);
+                    }
+                    
+                    const safeSucursal = (formData.sucursal || 'LOCAL').replace(/[^a-z0-9]/gi, '_').toUpperCase();
+                    const fileName = `MERMAS_${safeSucursal}_${formData.fecha}.pdf`;
+                    
+                    if (navigator.share) {
+                        const file = new File([pdf.output('blob')], fileName, { type: 'application/pdf' });
+                        const shareData = { files: [file], title: 'Reporte Mermas', text: `Mermas ${formData.sucursal} - ${formData.fecha}` };
+                        if (navigator.canShare && !navigator.canShare(shareData)) {
+                            pdf.save(fileName);
+                        } else {
+                            await navigator.share(shareData);
+                        }
+                    } else {
+                        pdf.save(fileName);
+                    }
+                } catch (error) { alert("Error al generar PDF"); }
+                setIsGenerating(false);
+            };
+
+            return (
+                <div className="min-h-screen pb-32 safe-top">
+                    {/* NAVBAR */}
+                    <nav className="bg-zinc-900 border-b border-zinc-800 p-4 sticky top-0 z-40 shadow-2xl">
+                        <div className="flex justify-between items-center">
+                            <div className="flex flex-col">
+                                <h1 className="brand-font text-xl leading-none text-pink-500">CLASICOS <span className="text-white">PUCON</span></h1>
+                                <span className="text-[10px] font-bold text-pink-500 tracking-[0.2em] mt-1 uppercase">Control de Mermas</span>
+                            </div>
+                            <button onClick={() => setShowHistory(true)} className="bg-zinc-800 text-zinc-300 p-2 rounded-xl flex items-center gap-2 text-xs font-bold uppercase active:scale-95 transition-transform hover:bg-zinc-700">
+                                <Icon name="history" size={16} /> Historial
+                            </button>
+                        </div>
+                    </nav>
+
+                    <main className="max-w-xl mx-auto p-4 space-y-6 mt-2 safe-bottom">
+                        {/* IDENTIFICACIÓN */}
+                        <section className="bg-zinc-900 p-5 rounded-2xl border border-zinc-800 shadow-xl space-y-4">
+                            <div>
+                                <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-1 block ml-1">Responsable</label>
+                                <input name="encargado" className="input-dark uppercase" placeholder="Nombre completo" value={formData.encargado} onChange={handleInputChange} />
+                            </div>
+                            <div className="grid grid-cols-2 gap-4">
+                                <div>
+                                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-1 block ml-1">Sucursal</label>
+                                    <select name="sucursal" className="input-dark uppercase" onChange={handleInputChange} value={formData.sucursal}>
+                                        <option value="VILLARRICA">VILLARRICA</option>
+                                        <option value="PUCON">PUCON</option>
+                                        <option value="PANGUIPULLI">PANGUIPULLI</option>
+                                        <option value="TEMUCO">TEMUCO</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-1 block ml-1">Fecha</label>
+                                    <input name="fecha" type="date" className="input-dark" value={formData.fecha} onChange={handleInputChange} />
+                                </div>
+                            </div>
+                        </section>
+
+                        {/* TABLA DE MERMAS */}
+                        <section className="bg-zinc-900 p-4 rounded-2xl border border-zinc-800 shadow-xl">
+                            <div className="flex justify-between items-center mb-4 border-b border-zinc-800 pb-3">
+                                <h3 className="text-pink-500 font-black text-sm uppercase tracking-widest flex items-center gap-2">
+                                    <Icon name="alert-triangle" size={18} /> Registro de Bajas
+                                </h3>
+                                <button onClick={saveRecord} className="text-[10px] bg-zinc-800 text-white px-3 py-1 rounded font-bold uppercase hover:bg-zinc-700 transition-colors">Guardar Local</button>
+                            </div>
+
+                            <div className="grid-merma px-1 mb-2 opacity-50">
+                                <div className="text-[9px] font-black uppercase">Producto</div>
+                                <div className="text-[9px] font-black uppercase text-center">Ini</div>
+                                <div className="text-[9px] font-black uppercase text-center text-pink-400">Merm</div>
+                                <div className="text-[9px] font-black uppercase text-center">Fin</div>
+                                <div></div>
+                            </div>
+
+                            <div className="space-y-2">
+                                {mermas.map((row) => (
+                                    <div key={row.id} className="grid-merma bg-black/50 p-2 rounded-xl border border-zinc-800/50">
+                                        <input 
+                                            type="text" 
+                                            placeholder="Producto..." 
+                                            className="product-input focus:border-pink-500 focus:ring-1 focus:ring-pink-500 outline-none transition-all" 
+                                            value={row.producto} 
+                                            onChange={(e) => handleRowChange(row.id, 'producto', e.target.value)} 
+                                        />
+                                        <input 
+                                            type="number" inputMode="decimal"
+                                            className="cell-input" placeholder="0" 
+                                            value={row.inicial} 
+                                            onChange={(e) => handleRowChange(row.id, 'inicial', e.target.value)} 
+                                        />
+                                        <input 
+                                            type="number" inputMode="decimal"
+                                            className="cell-input merma-text" placeholder="0" 
+                                            value={row.merma} 
+                                            onChange={(e) => handleRowChange(row.id, 'merma', e.target.value)} 
+                                        />
+                                        <input 
+                                            type="number" inputMode="decimal"
+                                            className="cell-input" placeholder="0" 
+                                            value={row.final} 
+                                            onChange={(e) => handleRowChange(row.id, 'final', e.target.value)} 
+                                        />
+                                        <button onClick={() => removeRow(row.id)} className="text-zinc-600 hover:text-pink-500 w-full flex justify-center transition-colors"><Icon name="x" size={16} /></button>
+                                    </div>
+                                ))}
+                            </div>
+
+                            <button onClick={addRow} className="w-full mt-4 bg-zinc-800/50 text-zinc-400 py-3 rounded-xl border border-dashed border-zinc-700 font-bold text-xs uppercase flex items-center justify-center gap-2 hover:bg-zinc-800 hover:text-white transition-colors">
+                                <Icon name="plus" size={16} /> Añadir Fila
+                            </button>
+                        </section>
+                    </main>
+
+                    {/* BOTÓN INFERIOR */}
+                    <div className="fixed bottom-0 left-0 right-0 p-6 bg-black/90 backdrop-blur-xl border-t border-zinc-800 z-40 safe-bottom">
+                        <button onClick={generatePDF} disabled={isGenerating} className="w-full py-5 rounded-2xl bg-pink-600 text-white font-black text-sm flex items-center justify-center gap-3 shadow-[0_10px_40px_rgba(219,39,119,0.3)] active:scale-95 transition-all hover:bg-pink-500">
+                            {isGenerating ? "GENERANDO PDF..." : <><Icon name="file-down" /> GENERAR REPORTE PDF</>}
+                        </button>
+                    </div>
+
+                    {/* MODAL HISTORIAL */}
+                    {showHistory && (
+                        <div className="fixed inset-0 bg-black/95 z-50 p-4 flex flex-col backdrop-blur-sm">
+                            <div className="flex justify-between items-center mb-6 pt-4">
+                                <h2 className="text-xl font-black text-white uppercase tracking-widest"><Icon name="history" className="inline mr-2 text-pink-500"/> Historial Local</h2>
+                                <button onClick={() => setShowHistory(false)} className="text-zinc-400 bg-zinc-800 p-2 rounded-full hover:bg-zinc-700 hover:text-white transition-colors"><Icon name="x" size={20}/></button>
+                            </div>
+                            
+                            <div className="flex-1 overflow-y-auto space-y-3 pb-20">
+                                {history.length === 0 ? (
+                                    <p className="text-center text-zinc-500 mt-10 font-medium">No hay registros guardados en este dispositivo.</p>
+                                ) : (
+                                    history.map(h => (
+                                        <div key={h.id} className="bg-zinc-900 border border-zinc-800 p-4 rounded-2xl flex justify-between items-center hover:border-zinc-700 transition-colors">
+                                            <div className="cursor-pointer flex-1" onClick={() => loadRecord(h)}>
+                                                <p className="font-bold text-white text-lg">{h.date}</p>
+                                                <p className="text-xs text-zinc-400 uppercase mt-1"><span className="text-pink-500 font-bold">{h.sucursal}</span> • {h.encargado} • {h.data.length} Ítems</p>
+                                            </div>
+                                            <button onClick={() => deleteRecord(h.id)} className="text-pink-500 bg-pink-500/10 p-3 rounded-xl ml-4 hover:bg-pink-500 hover:text-white transition-colors"><Icon name="trash-2" size={18} /></button>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* --- PDF RENDER --- */}
+                    <div id="pdf-capture-area" ref={pdfRef}>
+                        <div style={{ padding: '50px', border: '15px solid #DB2777', backgroundColor: 'white', fontFamily: 'Inter, sans-serif' }}>
+                            
+                            {/* Cabecera */}
+                            <div style={{ textAlign: 'center', marginBottom: '40px' }}>
+                                <h1 style={{ fontSize: '50px', fontWeight: '900', color: '#DB2777', margin: '0', fontStyle: 'italic', letterSpacing: '-1px' }}>CLASICOS PUCON</h1>
+                                <div style={{ width: '80px', height: '5px', background: '#DB2777', margin: '15px auto' }}></div>
+                                <p style={{ fontSize: '22px', fontWeight: '800', color: '#374151', textTransform: 'uppercase', letterSpacing: '4px' }}>Reporte Oficial de Mermas</p>
+                            </div>
+
+                            {/* Datos */}
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '40px' }}>
+                                <div style={{ background: '#F3F4F6', padding: '20px', borderRadius: '20px', borderLeft: '8px solid #111827' }}>
+                                    <p style={{ fontSize: '12px', color: '#6B7280', fontWeight: '900', textTransform: 'uppercase', marginBottom: '5px' }}>Responsable / Encargado</p>
+                                    <p style={{ fontSize: '24px', fontWeight: '800', margin: '0', textTransform: 'uppercase', color: '#111827' }}>{formData.encargado || '---'}</p>
+                                </div>
+                                <div style={{ background: '#F3F4F6', padding: '20px', borderRadius: '20px', borderLeft: '8px solid #DB2777' }}>
+                                    <p style={{ fontSize: '12px', color: '#6B7280', fontWeight: '900', textTransform: 'uppercase', marginBottom: '5px' }}>Sucursal / Fecha</p>
+                                    <p style={{ fontSize: '24px', fontWeight: '800', margin: '0', color: '#111827' }}>{formData.sucursal.toUpperCase()} <br/><span style={{fontSize: '18px', opacity: 0.6}}>{formData.fecha}</span></p>
+                                </div>
+                            </div>
+
+                            {/* Tabla de Mermas PDF */}
+                            <div style={{ marginBottom: '30px' }}>
+                                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                                    <thead>
+                                        <tr style={{ backgroundColor: '#111827', color: 'white' }}>
+                                            <th style={{ textAlign: 'left', padding: '15px', fontSize: '14px', textTransform: 'uppercase', borderTopLeftRadius: '10px' }}>Producto / Insumo</th>
+                                            <th style={{ textAlign: 'center', padding: '15px', fontSize: '12px', textTransform: 'uppercase' }}>Cant. Inicial</th>
+                                            <th style={{ textAlign: 'center', padding: '15px', fontSize: '12px', textTransform: 'uppercase', color: '#F472B6' }}>Merma</th>
+                                            <th style={{ textAlign: 'center', padding: '15px', fontSize: '12px', textTransform: 'uppercase', borderTopRightRadius: '10px' }}>Cant. Final</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {mermas.filter(m => m.producto.trim() !== '').map((item, i) => (
+                                            <tr key={i} style={{ borderBottom: '2px solid #E5E7EB', backgroundColor: i % 2 === 0 ? '#FFFFFF' : '#F9FAFB' }}>
+                                                <td style={{ padding: '15px', fontSize: '14px', fontWeight: '700', textTransform: 'uppercase', color: '#1F2937' }}>{item.producto}</td>
+                                                <td style={{ textAlign: 'center', padding: '15px', fontSize: '16px', fontWeight: '800', color: '#4B5563' }}>{item.inicial || '-'}</td>
+                                                <td style={{ textAlign: 'center', padding: '15px', fontSize: '18px', fontWeight: '900', color: '#DB2777', backgroundColor: '#FDF2F8' }}>{item.merma || '-'}</td>
+                                                <td style={{ textAlign: 'center', padding: '15px', fontSize: '16px', fontWeight: '800', color: '#111827' }}>{item.final || '-'}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <div style={{ marginTop: '50px', textAlign: 'center', borderTop: '2px dashed #D1D5DB', paddingTop: '20px' }}>
+                                <p style={{ fontSize: '12px', color: '#9CA3AF', fontWeight: '900', textTransform: 'uppercase', letterSpacing: '4px' }}>Documento Interno - Registro de Bajas y Mermas</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
